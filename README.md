@@ -6,6 +6,6 @@
 
 Fast Python 3.13 standard-library batch Sudoku solver (`main.py`) for [The 64-Grid Sudoku Sprint](https://make.fun/bounty/u-ziyang-jin-the-64-grid-sudoku-sprint-3dd6ea5a).
 
-- Nine bitboards propagate candidates across the batch. Each sweep checks the six ways a digit can cross a band or stack of three boxes.
-- Grids that still have blanks enter a 3,240-bit exact-cover search. It applies forced placements together and branches on the constraint with the fewest choices.
+- A 2,430-bit search state tracks candidate digits in cells and candidate positions in rows and columns. Selecting a placement also removes its digit from every box peer.
+- All grids in a batch share one move table. Search applies forced placements together, then branches on a constraint with the fewest choices. An explicit stack holds alternatives.
 - The entry reads `/input/<id>.in` and writes one LF-terminated solution per grid to `/output/<id>.out`.
