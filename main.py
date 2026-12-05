@@ -9,35 +9,38 @@ UNIT = ((1 << 2430) - 1) // 1023
 ACTIVE = UNIT << 9
 FULL = UNIT * 1023
 REPEAT = ((1 << CELL_START) - 1) // ((1 << SPAN) - 1)
-LENGTH = b'\0' + b''.join([bytes([n]) * (1 << (n - 1)) for n in range(1, 10)])
+CELL_UNITS = ((1 << 810) - 1) // 1023
+LINE_BITS = (1 << SPAN) - 1
+DIGIT_MASKS = [(LINE_BITS << (SPAN * digit)) | (CELL_UNITS << (CELL_START + digit))
+               for digit in range(9)]
+ROW = ((1 << 90) - 1) // 1023
+COLUMN = ((1 << 810) - 1) // ((1 << 90) - 1)
+TRIPLE = 1 + (1 << 10) + (1 << 20)
+BOX = TRIPLE * (1 + (1 << 90) + (1 << 180))
+
+
+def footprint(rows, columns, cells):
+    return ((rows | (columns << 90)) * REPEAT) | ((cells * 511) << CELL_START)
 
 
 def search_tables():
-    # Store row and column positions in the low 180 bits, followed by one
-    # bit per cell in ten-bit fields. A box contributes conflicts in both views.
-    units = [512 << (10 * k) for k in range(18)] + [0] * 9
-    records = []
-    for cell in range(81):
-        row, col = divmod(cell, 9)
-        box = 18 + 3 * (row // 3) + col // 3
-        r = 10 * row + col
-        c = 90 + 10 * col + row
-        sites = (1 << r) | (1 << c)
-        membership = sites | (1 << (SPAN + 10 * cell))
-        units[row] |= membership
-        units[9 + col] |= membership
-        units[box] |= membership
-        records.append((r, c, sites, row, 9 + col, box))
-
+    # The same 27 houses supply the peer geometry for every digit.
+    rows = [footprint(1023 << (10 * r), ROW << r, ROW << (90 * r)) for r in range(9)]
+    cols = [footprint(ROW << c, 1023 << (10 * c), COLUMN << (10 * c)) for c in range(9)]
+    boxes = [footprint(7 * TRIPLE << (30 * band + 3 * stack),
+                       7 * TRIPLE << (30 * stack + 3 * band),
+                       BOX << (270 * band + 30 * stack))
+             for band in range(3) for stack in range(3)]
     picks = [None] * 2431
     givens = []
-    for cell, (r, c, sites, row, col, box) in enumerate(records):
-        peers = units[row] | units[col] | units[box]
-        positions = peers & ((1 << SPAN) - 1)
-        cells = (peers >> SPAN) << CELL_START
+    for cell in range(81):
+        row, col = divmod(cell, 9)
+        r, c = 10 * row + col, 90 + 10 * col + row
+        sites = (1 << r) | (1 << c)
+        shape = rows[row] | cols[col] | boxes[3 * (row // 3) + col // 3]
         start = CELL_START + 10 * cell
         clear = FULL ^ (sites * REPEAT | (1023 << start))
-        masks = [clear ^ ((positions << (SPAN * d)) | (cells << d)) for d in range(9)]
+        masks = [clear ^ (shape & digit) for digit in DIGIT_MASKS]
         entries = [(mask, clear) for mask in masks]
         picks[1 + r:CELL_START:SPAN] = picks[1 + c:CELL_START:SPAN] = entries
         picks[1 + start:10 + start] = entries
@@ -45,7 +48,7 @@ def search_tables():
     return picks, givens
 
 
-def search(state, picks, length=LENGTH):
+def search(state, picks):
     pending = []
     while True:
         active = state & ACTIVE
@@ -76,11 +79,11 @@ def search(state, picks, length=LENGTH):
         options = (state >> offset) & 511
         # Defer all but the two lowest digits for wider domains.
         while options.bit_count() > 2:
-            k = length[options]
+            k = options.bit_length()
             pending.append(state & picks[offset + k][0])
             options ^= 1 << (k - 1)
-        first = state & picks[offset + length[options & -options]][0]
-        second = state & picks[offset + length[options]][0]
+        first = state & picks[offset + (options & -options).bit_length()][0]
+        second = state & picks[offset + options.bit_length()][0]
         if first.bit_count() < second.bit_count():
             first, second = second, first
         pending.append(second)
@@ -88,16 +91,20 @@ def search(state, picks, length=LENGTH):
 
 
 ASCII = bytes.maketrans(bytes((0, 1, 2, 4, 8, 16, 32, 64, 128)), b'912345678')
+BLOCKS = ((1 << 840) - 1) // ((1 << 40) - 1)
+EVEN_BYTES = BLOCKS * (255 | (255 << 20))
+ODD_BYTES = EVEN_BYTES << 10
+FIRST_PAIR = BLOCKS * 65535
+SECOND_PAIR = FIRST_PAIR << 20
+PADDING = (BLOCKS * (255 << 32)) & ((1 << 800) - 1)
 
 
 def format_grid(cells):
-    # Four ten-bit cells span five bytes. The low byte identifies every
-    # singleton, including digit nine whose low byte is zero.
-    result = bytearray(81)
-    result[::4] = cells.to_bytes(102, 'little')[::5].translate(ASCII)
-    for phase in (1, 2, 3):
-        result[phase::4] = (cells >> (10 * phase)).to_bytes(100, 'little')[::5].translate(ASCII)
-    return result
+    # Compact each four-cell group into four bytes. A singleton's low byte
+    # is zero only for nine, so 0xff can mark the spare fifth byte for removal.
+    pairs = (cells & EVEN_BYTES) | ((cells & ODD_BYTES) >> 2)
+    packed = (pairs & FIRST_PAIR) | ((pairs & SECOND_PAIR) >> 4) | PADDING
+    return packed.to_bytes(101, 'little').translate(ASCII, b'\xff')
 
 
 def solve_batch(lines):
